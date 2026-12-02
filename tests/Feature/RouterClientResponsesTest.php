@@ -79,8 +79,37 @@ class RouterClientResponsesTest extends TestCase
         $this->assertStringContainsString('HTTP 400', $out['partial_detail'][0]);
         $this->assertStringContainsString('unknown parameter', $out['partial_detail'][0]);
 
-        $this->assertCount(1, $out['ppp_secret']);
+        $this->assertCount(3, $out['ppp_secret'], 'Una Ñ en Windows-1252 no puede vaciar la tabla.');
         $this->assertArrayNotHasKey('password', $out['ppp_secret'][0]);
+        $this->assertSame('52000111 CAMILA PATIÑO', $out['ppp_secret'][2]['comment']);
+    }
+
+    public function test_parte_del_comentario_pppoe_de_dos_lineas_resuelve_la_ip(): void
+    {
+        $this->router();
+        $user = User::factory()->create();
+
+        $this->actingAs($user)->postJson('/search', ['mac' => 'I009877'])
+            ->assertJsonPath('results.0.ip_address', '192.168.146.10')
+            ->assertJsonPath('results.0.matched_field', 'Comentario PPPoE');
+
+        $this->actingAs($user)->postJson('/search', ['mac' => 'adriana bernal'])
+            ->assertJsonPath('results.0.ip_address', '192.168.146.10');
+
+        // Con tilde o sin ella, aunque el router la guardó en Windows-1252.
+        $this->actingAs($user)->postJson('/search', ['mac' => 'patino'])
+            ->assertJsonPath('results.0.ip_address', '192.168.146.20');
+        $this->actingAs($user)->postJson('/search', ['mac' => 'Patiño'])
+            ->assertJsonPath('results.0.ip_address', '192.168.146.20');
+    }
+
+    public function test_decodificacion_mixta_utf8_y_windows_1252(): void
+    {
+        $rows = MikrotikRestClient::decodeJson("[{\"a\":\"Jos\u{e9}\"},{\"a\":\"MU\xD1OZ\"}]");
+
+        $this->assertSame('José', $rows[0]['a'], 'El UTF-8 válido no debe tocarse.');
+        $this->assertSame('MUÑOZ', $rows[1]['a']);
+        $this->assertNull(MikrotikRestClient::decodeJson('<html>no es json</html>'));
     }
 
     public function test_un_menu_inexistente_no_es_fallo(): void

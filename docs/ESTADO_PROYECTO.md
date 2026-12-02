@@ -153,7 +153,7 @@ Mecanismos: `pppoe_active`, `dhcp_active`, `dhcp_static`, `arp_complete`, `hotsp
 - Registro libre deshabilitado: las cuentas solo se crean por invitación.
 
 ### Evidencia (ejecutable)
-`php artisan test` → **117 pruebas / 444 aserciones, OK**, incluyendo:
+`php artisan test` → **119 pruebas / 453 aserciones, OK**, incluyendo:
 - invitado no accede a 8 rutas protegidas (redirección a login) y no ejecuta búsquedas;
 - la API interna responde 401 sin sesión;
 - usuario normal recibe 403 en todo el panel y no crea routers ni usuarios;
@@ -450,6 +450,10 @@ búsqueda MAC; todo lo demás es texto (mínimo 3 caracteres).
   algunas versiones lo rechazan por GET con HTTP 400 y las tablas llegaban vacías sin aviso (caso
   real: una CC en el comentario de una cuenta PPPoE activa no aparecía). La contraseña de
   `/ppp/secret` se descarta en `MikrotikRestClient` al recibirla; nunca llega a logs, BD ni navegador.
+- **Codificación:** lo escrito en Winbox (Ñ, tildes) llega en Windows-1252. Un solo byte así hacía
+  fallar `json_decode` con la tabla entera y la búsqueda PPPoE por texto no encontraba nada.
+  `MikrotikRestClient::decodeJson()` convierte esas secuencias y deja intacto el UTF-8 válido; una
+  respuesta que aun así no sea JSON se informa como cobertura parcial.
 - Un HTTP 4xx/5xx en una tabla ya **no se trata como "sin datos"**: salvo 404 o 400 "no such
   command" (menú inexistente), se informa como cobertura parcial y se registra el detalle
   (`Mikrotik partial coverage` en el log).

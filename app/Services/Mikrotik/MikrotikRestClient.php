@@ -236,8 +236,15 @@ class MikrotikRestClient
                     continue;
                 }
 
-                $decoded = json_decode($body, true);
-                $rows = is_array($decoded) ? $decoded : [];
+                $rows = self::decodeJson($body);
+
+                if ($rows === null) {
+                    // Nunca convertir una respuesta ilegible en "tabla vacía".
+                    $state[$routerId]['failures'][$key] = 'http';
+                    $state[$routerId]['details'][$key] = "{$endpoint} → respuesta JSON no válida (".json_last_error_msg().')';
+
+                    continue;
+                }
 
                 // La contraseña PPPoE nunca sale de este cliente (ni a logs, ni a BD, ni al navegador).
                 $state[$routerId]['results'][$key] = array_map(
@@ -275,6 +282,32 @@ class MikrotikRestClient
     private static function isMissingMenu(int $code, string $body): bool
     {
         return $code === 404 || ($code === 400 && str_contains(strtolower($body), 'no such command'));
+    }
+
+    /**
+     * Decodifica la respuesta de RouterOS tolerando texto en Windows-1252.
+     *
+     * RouterOS guarda los comentarios tal como los envía el cliente: lo escrito
+     * en Winbox (Ñ, tildes) llega en Windows-1252, no en UTF-8. Un solo byte así
+     * hacía fallar json_decode con TODA la tabla (miles de cuentas PPPoE). Cada
+     * secuencia que no es UTF-8 válido se convierte desde Windows-1252; el UTF-8
+     * válido (lo escrito por WebFig o la API) se deja igual.
+     *
+     * @return array<int|string,mixed>|null null si no es JSON
+     */
+    public static function decodeJson(string $body): ?array
+    {
+        if (! mb_check_encoding($body, 'UTF-8')) {
+            $body = preg_replace_callback(
+                '/(?:[\xC2-\xDF][\x80-\xBF]|[\xE0-\xEF][\x80-\xBF]{2}|[\xF0-\xF4][\x80-\xBF]{3})+|[\x80-\xFF]/',
+                fn ($m) => mb_check_encoding($m[0], 'UTF-8') ? $m[0] : mb_convert_encoding($m[0], 'UTF-8', 'Windows-1252'),
+                $body,
+            ) ?? $body;
+        }
+
+        $decoded = json_decode($body, true, 512, JSON_INVALID_UTF8_SUBSTITUTE);
+
+        return is_array($decoded) ? $decoded : null;
     }
 
     /** Mensaje de error de RouterOS ({"error":400,"message":…,"detail":…}), acotado. */
@@ -356,7 +389,7 @@ class MikrotikRestClient
 
         return [
             $code,
-            is_string($body) && $body !== '' ? (array) json_decode($body, true) : [],
+            is_string($body) && $body !== '' ? (self::decodeJson($body) ?? []) : [],
             $error,
             $detail,
         ];
