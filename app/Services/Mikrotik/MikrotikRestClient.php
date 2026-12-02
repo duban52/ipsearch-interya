@@ -27,6 +27,21 @@ class MikrotikRestClient
         'hotspot_binding' => '/rest/ip/hotspot/ip-binding',
     ];
 
+    /**
+     * Endpoints de la búsqueda por texto (nombre, documento, abonado).
+     *
+     * No hay filtro por subcadena en la API de RouterOS: se descargan las
+     * tablas, pero solo con los campos necesarios (.proplist). En /ppp/secret
+     * esto además evita que la contraseña PPPoE salga del router.
+     *
+     * @var array<string,string>
+     */
+    public const DIRECTORY_SOURCES = [
+        'ppp_secret' => '/rest/ppp/secret?.proplist=.id,name,comment,remote-address,last-caller-id,disabled,profile',
+        'ppp' => '/rest/ppp/active?.proplist=.id,name,address,caller-id,comment,uptime',
+        'dhcp' => '/rest/ip/dhcp-server/lease?.proplist=.id,address,mac-address,host-name,comment,dynamic,status,disabled,server',
+    ];
+
     public function __construct(private readonly \Illuminate\Contracts\Encryption\Encrypter $encrypter) {}
 
     /**
@@ -94,6 +109,18 @@ class MikrotikRestClient
     }
 
     /**
+     * Cuentas PPPoE, sesiones activas y leases DHCP de varios routers a la vez,
+     * para la búsqueda por texto.
+     *
+     * @param  iterable<MikrotikRouter>  $routers
+     * @return array<int, array<string,mixed>> Indexado por id de router.
+     */
+    public function collectDirectory(iterable $routers): array
+    {
+        return $this->collectSourcesMany($routers, null, self::DIRECTORY_SOURCES);
+    }
+
+    /**
      * Consulta los mecanismos de asignación de varios routers a la vez.
      *
      * Todas las peticiones (routers × endpoints) van en un único curl_multi:
@@ -105,10 +132,13 @@ class MikrotikRestClient
      * el router: solo es error cuando ningún endpoint respondió.
      *
      * @param  iterable<MikrotikRouter>  $routers
+     * @param  array<string,string>|null  $sources  Endpoints a consultar; por defecto los de la búsqueda por MAC.
      * @return array<int, array<string,mixed>> Indexado por id de router.
      */
-    public function collectSourcesMany(iterable $routers, ?string $mac = null): array
+    public function collectSourcesMany(iterable $routers, ?string $mac = null, ?array $sources = null): array
     {
+        $sources ??= self::SOURCES;
+        $empty = array_fill_keys(array_keys($sources), []);
         $out = [];
         $state = [];
         $handles = [];
@@ -118,7 +148,7 @@ class MikrotikRestClient
             foreach ($routers as $router) {
                 $state[$router->id] = [
                     'router' => $router,
-                    'results' => array_fill_keys(array_keys(self::SOURCES), []),
+                    'results' => $empty,
                     'failures' => [],
                     'details' => [],
                     'answered' => 0,
@@ -126,7 +156,7 @@ class MikrotikRestClient
                 ];
 
                 try {
-                    foreach (self::SOURCES as $key => $path) {
+                    foreach ($sources as $key => $path) {
                         $handle = $this->makeHandle($router, 'GET', $path.$this->macFilter($key, $mac));
                         $handles[spl_object_id($handle)] = [$handle, $router->id, $key];
                         curl_multi_add_handle($multi, $handle);
@@ -134,7 +164,7 @@ class MikrotikRestClient
                 } catch (MikrotikException $e) {
                     // Credenciales ilegibles: falla este router, los demás siguen.
                     $out[$router->id] = $this->sourcesPayload(
-                        array_fill_keys(array_keys(self::SOURCES), []),
+                        $empty,
                         $e->errorType,
                         $e->getMessage(),
                         false,
@@ -240,11 +270,7 @@ class MikrotikRestClient
      */
     private function sourcesPayload(array $results, ?string $error, ?string $detail, bool $partial, int $latencyMs = 0): array
     {
-        return [
-            'dhcp' => $results['dhcp'],
-            'ppp' => $results['ppp'],
-            'arp' => $results['arp'],
-            'hotspot_binding' => $results['hotspot_binding'],
+        return $results + [
             'error' => $error,
             'error_detail' => $detail,
             'partial' => $partial,

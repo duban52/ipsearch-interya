@@ -153,7 +153,7 @@ Mecanismos: `pppoe_active`, `dhcp_active`, `dhcp_static`, `arp_complete`, `hotsp
 - Registro libre deshabilitado: las cuentas solo se crean por invitación.
 
 ### Evidencia (ejecutable)
-`php artisan test` → **100 pruebas / 361 aserciones, OK**, incluyendo:
+`php artisan test` → **113 pruebas / 424 aserciones, OK**, incluyendo:
 - invitado no accede a 8 rutas protegidas (redirección a login) y no ejecuta búsquedas;
 - la API interna responde 401 sin sesión;
 - usuario normal recibe 403 en todo el panel y no crea routers ni usuarios;
@@ -429,3 +429,33 @@ accionable (`MikrotikException::hint()`), sin exponer la contraseña.
 - La contraseña del router se guarda **cifrada** en la base de datos y se descifra en memoria;
   se envía al equipo con HTTP Basic (cabecera `Authorization: Basic`). Sobre HTTP eso equivale
   a texto plano en la red: **usa `www-ssl` y marca "Usar SSL"** en producción.
+
+---
+
+## 15. Búsqueda por nombre, documento o número de abonado
+
+El mismo campo del buscador acepta una MAC o un texto. `MacAddressResolverService::looksLikeMac()`
+decide: solo una MAC completa (`AA:BB:…`, `AA-BB-…`, `AABBCCDDEEFF`, `AABB.CCDD.EEFF`) va por la
+búsqueda MAC; todo lo demás es texto (mínimo 3 caracteres).
+
+**Dónde busca** (`MikrotikRestClient::DIRECTORY_SOURCES`, todos los routers en un `curl_multi`):
+
+| Tabla | Campos comparados | Cómo se resuelve la IP |
+|---|---|---|
+| `/ppp/secret` | usuario, comentario | sesión de `/ppp/active` con el mismo usuario |
+| `/ppp/active` | usuario, comentario (sesiones RADIUS sin secret local) | `address` de la sesión |
+| `/ip/dhcp-server/lease` | comentario, host name | `address` del lease |
+
+- RouterOS no filtra por subcadena: se descargan las tablas, pero con `.proplist` (solo los campos
+  necesarios). Así la **contraseña PPPoE nunca sale del router**.
+- Comparación sin mayúsculas ni tildes; los números ignoran puntos de miles y deben coincidir
+  **completos** (abonado `123` no encuentra `1234`). Todas las palabras deben aparecer.
+- Una cuenta PPPoE que coincide pero no tiene sesión activa se devuelve en `unresolved` (con IP fija
+  y última MAC si existen), no como dispositivo.
+- Máximo 50 dispositivos (`TEXT_RESULT_LIMIT`); si hay más, `truncated: true` y la interfaz pide afinar.
+- **Límite de diseño, comunicado en la interfaz:** un lease sin comentario ni host name (solo IP y
+  MAC) no se puede encontrar por texto; para esos clientes hay que buscar por MAC.
+- Persistencia: `mac_searches.search_type` (`mac`|`text`), `mac_input` guarda el texto (100) y
+  `mac_normalized` queda nulo; `mac_search_results.matched_field`/`matched_value` indican dónde
+  coincidió. Migración `2026_12_02_000100_add_text_search_to_mac_searches` (aditiva).
+- Cubierto por `tests/Feature/TextSearchTest.php`.

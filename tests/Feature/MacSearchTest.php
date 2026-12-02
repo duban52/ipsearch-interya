@@ -103,7 +103,7 @@ class MacSearchTest extends TestCase
         $user = User::factory()->create();
 
         $this->actingAs($user)
-            ->postJson('/search', ['mac' => 'XYZ'])
+            ->postJson('/search', ['mac' => 'XY'])
             ->assertStatus(422)
             ->assertJsonValidationErrors('mac');
 

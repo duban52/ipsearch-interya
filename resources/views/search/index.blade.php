@@ -8,7 +8,7 @@
         <div class="d-flex align-items-center justify-content-between mb-4">
             <div>
                 <h1 class="h3 mb-1">Buscador de dispositivos</h1>
-                <p class="text-muted mb-0 small">Ingresa la dirección MAC para identificar la IP asociada en nuestra infraestructura.</p>
+                <p class="text-muted mb-0 small">Busca por MAC, o por nombre, documento o número de abonado, para identificar la IP asociada en nuestra infraestructura.</p>
             </div>
         </div>
 
@@ -16,18 +16,27 @@
             <div class="card-body p-4">
                 <form id="macForm" autocomplete="off">
                     @csrf
-                    <label class="form-label fw-semibold" for="mac">Dirección MAC</label>
+                    <label class="form-label fw-semibold" for="mac">MAC, nombre, documento o número de abonado</label>
                     <div class="input-group input-group-lg">
-                        <span class="input-group-text bg-light"><i class="bi bi-upc-scan"></i></span>
-                        <input type="text" class="form-control font-monospace" id="mac" name="mac"
-                               placeholder="AA:BB:CC:DD:EE:FF" maxlength="32" required autofocus
-                               style="text-transform: uppercase;">
+                        <span class="input-group-text"><i class="bi bi-upc-scan"></i></span>
+                        <input type="text" class="form-control" id="mac" name="mac"
+                               placeholder="AA:BB:CC:DD:EE:FF · Juan Pérez · 1032456789" maxlength="100" required autofocus>
                         <button type="submit" class="btn btn-primary px-4" id="btnSearch">
                             <i class="bi bi-search me-2"></i>Buscar dispositivo
                         </button>
                     </div>
                     <div class="form-text">
-                        Formatos aceptados: <code>AA:BB:CC:DD:EE:FF</code>, <code>AA-BB-CC-DD-EE-FF</code> o <code>AABBCCDDEEFF</code>
+                        <strong>MAC:</strong> <code>AA:BB:CC:DD:EE:FF</code>, <code>AA-BB-CC-DD-EE-FF</code> o <code>AABBCCDDEEFF</code>.
+                        Es la búsqueda más fiable: encuentra cualquier equipo conectado.
+                    </div>
+                    <div class="alert alert-info small mt-3 mb-0 d-flex gap-2 align-items-start">
+                        <i class="bi bi-info-circle-fill mt-1"></i>
+                        <div>
+                            <strong>Nombre, documento o abonado</strong> se buscan solo en lo que está escrito en el router:
+                            usuario y comentario de las cuentas PPPoE, y comentario y host name de los leases DHCP.
+                            <strong>Muchos leases solo tienen IP y MAC</strong>: esos clientes no aparecen por nombre ni por documento;
+                            para ellos usa la MAC. Los números deben ir completos (el abonado 123 no encuentra el 1234).
+                        </div>
                     </div>
                 </form>
             </div>
@@ -57,7 +66,7 @@
                     <table class="table table-hover mb-0 align-middle small">
                         <thead>
                             <tr>
-                                <th>MAC</th>
+                                <th>Búsqueda</th>
                                 <th>IP</th>
                                 <th>Resultados</th>
                                 <th>Estado</th>
@@ -67,7 +76,7 @@
                         <tbody>
                             @foreach ($recent as $s)
                                 <tr>
-                                    <td class="font-monospace">{{ $s->mac_normalized }}</td>
+                                    <td class="{{ $s->mac_normalized ? 'font-monospace' : '' }}">{{ $s->mac_normalized ?? $s->mac_input }}</td>
                                     <td class="font-monospace">{{ $s->ip_address ?? '—' }}</td>
                                     <td><span class="badge bg-secondary">{{ $s->result_count }}</span></td>
                                     <td>
@@ -98,10 +107,6 @@ const form = document.getElementById('macForm');
 const btn = document.getElementById('btnSearch');
 const progress = document.getElementById('searchProgress');
 const container = document.getElementById('resultsContainer');
-
-macInput.addEventListener('input', function () {
-    this.value = this.value.toUpperCase();
-});
 
 form.addEventListener('submit', async function (e) {
     e.preventDefault();
@@ -202,12 +207,28 @@ function renderResults(data) {
         no_routers: 'bg-secondary',
     }[data.status] || 'bg-secondary';
 
+    const isText = data.search_type === 'text';
+    const subject = isText
+        ? `<strong>«${escapeHtml(data.query)}»</strong>`
+        : `la MAC <strong class="font-monospace">${escapeHtml(data.mac)}</strong>`;
+
     if (!data.results || data.results.length === 0) {
-        const msg = data.status === 'no_routers'
-            ? 'No hay routers activos configurados. Contacta al administrador.'
-            : `No encontramos una dirección IP asociada a la MAC <strong class="font-monospace">${escapeHtml(data.mac)}</strong> en los routers disponibles.`;
-        container.innerHTML = coverageNotice(data) + `<div class="alert alert-info d-flex gap-2 align-items-start"><i class="bi bi-info-circle-fill mt-1"></i><div>${msg}</div></div>`;
+        let msg;
+        if (data.status === 'no_routers') {
+            msg = 'No hay routers activos configurados. Contacta al administrador.';
+        } else if (isText) {
+            msg = `No encontramos ningún dispositivo conectado para ${subject}.
+                <div class="mt-2 small">La búsqueda por texto solo revisa el usuario y el comentario de las cuentas PPPoE y el
+                comentario y host name de los leases DHCP. Si el cliente tiene un lease sin comentario (solo IP y MAC),
+                <strong>no se puede encontrar por nombre ni por documento: búscalo por MAC</strong>.</div>`;
+        } else {
+            msg = `No encontramos una dirección IP asociada a ${subject} en los routers disponibles.`;
+        }
+        container.innerHTML = coverageNotice(data) + truncatedNotice(data)
+            + `<div class="alert alert-info d-flex gap-2 align-items-start"><i class="bi bi-info-circle-fill mt-1"></i><div>${msg}</div></div>`
+            + unresolvedBlock(data);
         container.classList.remove('d-none');
+        bindOpenButtons();
         return;
     }
 
@@ -216,11 +237,11 @@ function renderResults(data) {
     const primary = data.results[0];
     const others = data.results.slice(1);
 
-    let html = coverageNotice(data) + `
+    let html = coverageNotice(data) + truncatedNotice(data) + `
         <div class="card shadow-sm">
             <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
                 <div>
-                    <div class="fw-semibold">Resultado para <span class="font-monospace">${escapeHtml(data.mac)}</span></div>
+                    <div class="fw-semibold">Resultado para ${isText ? '«' + escapeHtml(data.query) + '»' : '<span class="font-monospace">' + escapeHtml(data.mac) + '</span>'}</div>
                     <div class="small text-muted">
                         ${data.count} ${data.count === 1 ? 'dispositivo' : 'dispositivos'}
                         &middot; ${data.reachable}/${data.total_routers} routers consultados
@@ -243,6 +264,8 @@ function renderResults(data) {
                             ${primary.is_active_match ? '<span class="badge bg-success">Activo</span>' : '<span class="badge bg-secondary">Histórico</span>'}
                             ${primary.hostname ? `<span class="badge bg-light text-dark border"><i class="bi bi-pc-display me-1"></i>${escapeHtml(primary.hostname)}</span>` : ''}
                         </div>
+                        ${primary.mac_address && isText ? `<div class="small mt-2">MAC <span class="font-monospace">${escapeHtml(primary.mac_address)}</span></div>` : ''}
+                        ${matchLine(primary)}
                     </div>
                     <button class="btn btn-primary px-4" data-ip="${escapeHtml(primary.ip_address)}">
                         <i class="bi bi-box-arrow-up-right me-2"></i>Abrir dispositivo
@@ -260,7 +283,7 @@ function renderResults(data) {
                 <div class="table-responsive">
                     <table class="table table-sm table-hover mb-0 align-middle">
                         <thead>
-                            <tr><th>IP</th><th>Router</th><th>Mecanismo</th><th>Estado</th><th></th></tr>
+                            <tr><th>IP</th><th>Router</th><th>Mecanismo</th><th>Estado</th>${isText ? '<th>Coincidencia</th>' : ''}<th></th></tr>
                         </thead>
                         <tbody>`;
 
@@ -271,6 +294,7 @@ function renderResults(data) {
                     <td class="small">${escapeHtml(r.router_name)}</td>
                     <td class="small">${mechanismsOf(r).map(l => escapeHtml(l)).join(', ')}</td>
                     <td>${activeBadge(r)}</td>
+                    ${isText ? `<td class="small">${matchLine(r, true)}</td>` : ''}
                     <td><button class="btn btn-sm btn-outline-primary" data-ip="${escapeHtml(r.ip_address)}">Abrir</button></td>
                 </tr>`;
         });
@@ -278,10 +302,60 @@ function renderResults(data) {
         html += '</tbody></table></div></details>';
     }
 
-    html += '</div>';
+    html += '</div>' + unresolvedBlock(data);
     container.innerHTML = html;
     container.classList.remove('d-none');
+    bindOpenButtons();
+}
 
+// En qué campo del router coincidió la búsqueda por texto.
+function matchLine(r, compact = false) {
+    if (!r.matched_field) return '';
+    const value = `«${escapeHtml(r.matched_value)}»`;
+    return compact
+        ? `${escapeHtml(r.matched_field)}: ${value}`
+        : `<div class="small mt-2 text-muted"><i class="bi bi-search me-1"></i>Coincidió en <strong>${escapeHtml(r.matched_field)}</strong>: ${value}</div>`;
+}
+
+function truncatedNotice(data) {
+    if (!data.truncated) return '';
+    return `<div class="alert alert-warning small d-flex gap-2 align-items-start">
+        <i class="bi bi-funnel-fill mt-1"></i>
+        <div>Hay demasiadas coincidencias; solo se muestran las primeras. Escribe nombre y apellido, o el documento o abonado completos.</div>
+    </div>`;
+}
+
+// Clientes encontrados por texto que hoy no tienen una IP que abrir.
+function unresolvedBlock(data) {
+    const list = data.unresolved || [];
+    if (list.length === 0) return '';
+
+    const rows = list.map(u => `
+        <tr>
+            <td class="fw-semibold">${escapeHtml(u.account)}</td>
+            <td class="small">${escapeHtml(u.comment || '—')}</td>
+            <td class="small">${escapeHtml(u.router_name)}</td>
+            <td class="small">${escapeHtml(u.reason)}
+                ${u.fixed_ip ? `<div class="text-muted">IP fija configurada: <span class="font-monospace">${escapeHtml(u.fixed_ip)}</span></div>` : ''}
+                ${u.last_mac ? `<div class="text-muted">Última MAC: <span class="font-monospace">${escapeHtml(u.last_mac)}</span></div>` : ''}
+            </td>
+        </tr>`).join('');
+
+    return `
+        <div class="card shadow-sm mt-3">
+            <div class="card-header small fw-semibold">
+                <i class="bi bi-person-x me-1"></i>${list.length} ${list.length === 1 ? 'cuenta encontrada' : 'cuentas encontradas'} sin IP en este momento
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm mb-0 align-middle">
+                    <thead><tr><th>Cuenta PPPoE</th><th>Comentario</th><th>Router</th><th>Situación</th></tr></thead>
+                    <tbody>${rows}</tbody>
+                </table>
+            </div>
+        </div>`;
+}
+
+function bindOpenButtons() {
     document.querySelectorAll('[data-ip]').forEach(btn => {
         btn.addEventListener('click', async () => {
             const ip = btn.getAttribute('data-ip');

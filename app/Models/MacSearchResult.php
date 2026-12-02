@@ -24,7 +24,7 @@ class MacSearchResult extends Model
     protected $fillable = [
         'mac_search_id', 'router_id', 'router_name', 'municipality', 'ip_address',
         'mac_address', 'mechanism', 'mechanisms', 'status_label', 'hostname',
-        'server', 'interface', 'comment', 'is_active_match',
+        'server', 'interface', 'comment', 'matched_field', 'matched_value', 'is_active_match',
         'response_ms', 'raw',
     ];
 

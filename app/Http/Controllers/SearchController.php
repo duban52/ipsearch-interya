@@ -28,9 +28,10 @@ class SearchController extends Controller
     public function search(Request $request)
     {
         $request->validate([
-            'mac' => ['required', 'string', 'max:32'],
+            'mac' => ['required', 'string', 'max:100'],
         ], [
-            'mac.required' => 'Debes ingresar una dirección MAC.',
+            'mac.required' => 'Escribe una MAC, un nombre, un documento o un número de abonado.',
+            'mac.max' => 'La búsqueda admite hasta 100 caracteres.',
         ]);
 
         $mac = trim($request->input('mac'));
@@ -54,6 +55,8 @@ class SearchController extends Controller
 
         return response()->json([
             'search_id' => $search->id,
+            'search_type' => $result['search_type'],
+            'query' => $result['query'],
             'mac' => $result['mac_normalized'],
             'status' => $result['status'],
             'total_routers' => $result['total_routers'],
@@ -62,6 +65,8 @@ class SearchController extends Controller
             'duration_ms' => $result['duration_ms'],
             'failures' => $result['failures'] ?? [],
             'partial_routers' => $result['partial_routers'] ?? [],
+            'unresolved' => $result['unresolved'] ?? [],
+            'truncated' => $result['truncated'] ?? false,
             'results' => MacAddressResolverService::forResponse($result['results']),
         ]);
     }

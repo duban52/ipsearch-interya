@@ -15,21 +15,39 @@ class MacAddressResolverService
 {
     public function __construct(private readonly MikrotikRestClient $mikrotik) {}
 
+    /** Máximo de dispositivos devueltos por una búsqueda por texto. */
+    public const TEXT_RESULT_LIMIT = 50;
+
     /**
-     * Resuelve una MAC en todos los routers activos.
+     * Resuelve una MAC, o un texto (nombre, documento, número de abonado),
+     * en todos los routers activos.
+     *
+     * - MAC: se consulta DHCP, PPPoE activo, ARP y hotspot filtrando por MAC.
+     * - Texto: se busca en el usuario y el comentario de las cuentas PPPoE
+     *   (secret y sesión activa) y en el comentario y host name de los leases
+     *   DHCP. Solo encuentra equipos que tengan ese dato registrado.
      *
      * @throws SearchUnauthorizedException
      */
-    public function resolve(string $macInput, User $user): array
+    public function resolve(string $input, User $user): array
     {
         if (! $user->isActive()) {
             throw new SearchUnauthorizedException('Se requiere un usuario autenticado y activo.');
         }
 
-        [$normalized, $validationError] = self::normalizeMac($macInput);
+        $input = trim($input);
+        $type = self::looksLikeMac($input) ? 'mac' : 'text';
+        $normalized = null;
+        $tokens = [];
 
-        if ($validationError !== null) {
-            throw new \InvalidArgumentException($validationError);
+        if ($type === 'mac') {
+            [$normalized] = self::normalizeMac($input);
+        } else {
+            $tokens = self::textTokens($input);
+
+            if (mb_strlen(implode('', $tokens)) < 3) {
+                throw new \InvalidArgumentException('Escribe una MAC completa, o al menos 3 caracteres de nombre, documento o número de abonado.');
+            }
         }
 
         $started = microtime(true);
@@ -37,12 +55,17 @@ class MacAddressResolverService
         $routers = MikrotikRouter::where('is_active', true)->orderBy('priority')->get();
 
         $results = [];
+        $unresolved = [];
         $reachable = 0;
         $failures = [];
         $partialRouters = [];
 
         // Todos los routers a la vez: la espera es la del más lento.
-        $allSources = $routers->isEmpty() ? [] : $this->mikrotik->collectSourcesMany($routers, $normalized);
+        $allSources = match (true) {
+            $routers->isEmpty() => [],
+            $type === 'mac' => $this->mikrotik->collectSourcesMany($routers, $normalized),
+            default => $this->mikrotik->collectDirectory($routers),
+        };
         $duration = (int) round((microtime(true) - $started) * 1000);
 
         foreach ($routers as $router) {
@@ -80,17 +103,37 @@ class MacAddressResolverService
                 $partialRouters[] = $router->name;
             }
 
-            foreach ($this->searchInSources($sources, $normalized, $router) as $r) {
+            if ($type === 'mac') {
+                $found = $this->searchInSources($sources, $normalized, $router);
+            } else {
+                [$found, $pending] = $this->searchInDirectory($sources, $tokens, $router);
+                array_push($unresolved, ...$pending);
+            }
+
+            foreach ($found as $r) {
                 $r['response_ms'] = $sources['latency_ms'] ?? $duration;
                 $results[] = $r;
             }
         }
 
+        // Un texto corto puede coincidir con cientos de clientes: se recorta y se avisa.
+        $truncated = $type === 'text'
+            && (count($results) > self::TEXT_RESULT_LIMIT || count($unresolved) > self::TEXT_RESULT_LIMIT);
+        if ($type === 'text') {
+            usort($results, fn ($a, $b) => $b['is_active_match'] <=> $a['is_active_match']);
+            $results = array_slice($results, 0, self::TEXT_RESULT_LIMIT);
+            $unresolved = array_slice($unresolved, 0, self::TEXT_RESULT_LIMIT);
+        }
+
         $status = $this->classifyStatus($routers->count(), $reachable, count($results));
 
         return [
-            'mac_input' => $macInput,
+            'search_type' => $type,
+            'query' => $input,
+            'mac_input' => $input,
             'mac_normalized' => $normalized,
+            'unresolved' => $unresolved,
+            'truncated' => $truncated,
             'total_routers' => $routers->count(),
             'reachable_routers' => $reachable,
             'result_count' => count($results),
@@ -122,10 +165,13 @@ class MacAddressResolverService
         $firstActive = collect($resolved['results'])->firstWhere('is_active_match', true);
         $first = $firstActive ?? ($resolved['results'][0] ?? null);
 
+        $type = $resolved['search_type'] ?? 'mac';
+
         $search = MacSearch::create([
             'user_id' => $user->id,
+            'search_type' => $type,
             'mac_normalized' => $resolved['mac_normalized'],
-            'mac_input' => $resolved['mac_input'],
+            'mac_input' => mb_substr($resolved['mac_input'], 0, 100),
             'total_routers' => $resolved['total_routers'],
             'reachable_routers' => $resolved['reachable_routers'],
             'result_count' => $resolved['result_count'],
@@ -134,7 +180,12 @@ class MacAddressResolverService
             'ip_address' => $first['ip_address'] ?? null,
             'request_ip' => $requestIp,
             'user_agent' => substr((string) $userAgent, 0, 255),
-            'meta' => ['failures' => $resolved['failures'], 'partial_routers' => $resolved['partial_routers'] ?? []],
+            'meta' => [
+                'failures' => $resolved['failures'],
+                'partial_routers' => $resolved['partial_routers'] ?? [],
+                'unresolved' => $resolved['unresolved'] ?? [],
+                'truncated' => $resolved['truncated'] ?? false,
+            ],
         ]);
 
         foreach ($resolved['results'] as $r) {
@@ -151,21 +202,25 @@ class MacAddressResolverService
                 'hostname' => $r['hostname'],
                 'server' => $r['server'],
                 'interface' => $r['interface'],
-                'comment' => $r['comment'],
+                'comment' => $r['comment'] !== null ? mb_substr($r['comment'], 0, 255) : null,
+                'matched_field' => $r['matched_field'] ?? null,
+                'matched_value' => isset($r['matched_value']) ? mb_substr($r['matched_value'], 0, 255) : null,
                 'is_active_match' => $r['is_active_match'],
                 'response_ms' => $r['response_ms'],
                 'raw' => $r['raw'],
             ]);
         }
 
+        $label = $type === 'mac' ? $resolved['mac_normalized'] : '«'.mb_substr($resolved['mac_input'], 0, 100).'»';
+
         AuditLog::record(
             'mac_search',
             $user,
-            "Búsqueda {$resolved['mac_normalized']} — {$resolved['result_count']} resultado(s), {$resolved['reachable_routers']}/{$resolved['total_routers']} routers",
+            "Búsqueda {$label} — {$resolved['result_count']} resultado(s), {$resolved['reachable_routers']}/{$resolved['total_routers']} routers",
             $requestIp,
             'success',
             (string) $search->id,
-            ['mac' => $resolved['mac_normalized'], 'results' => $resolved['result_count']],
+            ['type' => $type, 'query' => $label, 'results' => $resolved['result_count']],
         );
 
         return $search;
@@ -183,6 +238,230 @@ class MacAddressResolverService
         }
 
         return [implode(':', str_split($clean, 2)), null];
+    }
+
+    /**
+     * ¿El texto es una MAC completa? (AA:BB:CC:DD:EE:FF, AA-BB-…, AABBCCDDEEFF
+     * o AABB.CCDD.EEFF). Más estricto que normalizeMac(): "Abad 1020304050"
+     * tiene 12 caracteres hexadecimales y es un nombre, no una MAC.
+     */
+    public static function looksLikeMac(string $input): bool
+    {
+        $input = trim($input);
+
+        return (bool) preg_match('/^[0-9a-f]{2}([:\-][0-9a-f]{2}){5}$/i', $input)
+            || (bool) preg_match('/^[0-9a-f]{12}$/i', $input)
+            || (bool) preg_match('/^[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}$/i', $input);
+    }
+
+    /**
+     * Minúsculas, sin tildes, sin separadores de miles en números
+     * ("1.032.456" → "1032456") y espacios simples.
+     */
+    public static function normalizeText(?string $text): string
+    {
+        $text = mb_strtolower(\Illuminate\Support\Str::ascii((string) $text));
+        $text = preg_replace('/(?<=\d)[.,](?=\d)/', '', $text) ?? '';
+
+        return trim(preg_replace('/\s+/', ' ', $text) ?? '');
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function textTokens(string $query): array
+    {
+        $tokens = preg_split('/[^a-z0-9]+/', self::normalizeText($query), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+
+        return array_values(array_unique($tokens));
+    }
+
+    /**
+     * Un registro coincide si TODOS los términos aparecen en alguno de sus
+     * campos. Los números deben coincidir completos (el abonado 123 no
+     * encuentra al 1234), ignorando ceros a la izquierda; el texto puede ser
+     * parcial ("rodri" encuentra "Rodríguez").
+     *
+     * @param  array<string,?string>  $fields  etiqueta => valor
+     * @return array{0: string, 1: string}|null  [campo, valor] que coincidió
+     */
+    public static function matchFields(array $fields, array $tokens): ?array
+    {
+        $normalized = array_map(fn ($v) => self::normalizeText($v), $fields);
+        $haystack = implode(' | ', $normalized);
+
+        $contains = function (string $text, string $token): bool {
+            if (ctype_digit($token)) {
+                $digits = ltrim($token, '0') ?: '0';
+
+                return (bool) preg_match('/(?<!\d)0*'.preg_quote($digits, '/').'(?!\d)/', $text);
+            }
+
+            return str_contains($text, $token);
+        };
+
+        foreach ($tokens as $token) {
+            if (! $contains($haystack, $token)) {
+                return null;
+            }
+        }
+
+        foreach ($normalized as $label => $value) {
+            foreach ($tokens as $token) {
+                if ($value !== '' && $contains($value, $token)) {
+                    return [$label, (string) $fields[$label]];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Búsqueda por texto en las cuentas PPPoE y los leases DHCP de un router.
+     *
+     * Devuelve [dispositivos con IP, coincidencias sin IP]. Una cuenta PPPoE
+     * sin sesión activa se informa aparte: el cliente existe pero hoy no
+     * tiene IP que abrir.
+     *
+     * @param  array<string,mixed>  $sources
+     * @param  list<string>  $tokens
+     * @return array{0: list<array<string,mixed>>, 1: list<array<string,mixed>>}
+     */
+    private function searchInDirectory(array $sources, array $tokens, MikrotikRouter $router): array
+    {
+        $found = [];
+        $unresolved = [];
+
+        $activeByName = [];
+        foreach ($sources['ppp'] ?? [] as $row) {
+            if (filled($row['name'] ?? null)) {
+                $activeByName[mb_strtolower($row['name'])] = $row;
+            }
+        }
+        $usedSessions = [];
+
+        // 1. Cuentas PPPoE (/ppp/secret): usuario y comentario.
+        foreach ($sources['ppp_secret'] ?? [] as $secret) {
+            $match = self::matchFields([
+                'Usuario PPPoE' => $secret['name'] ?? null,
+                'Comentario PPPoE' => $secret['comment'] ?? null,
+            ], $tokens);
+
+            if ($match === null) {
+                continue;
+            }
+
+            $name = (string) ($secret['name'] ?? '');
+            $session = $activeByName[mb_strtolower($name)] ?? null;
+
+            if ($session !== null) {
+                $usedSessions[$session['.id'] ?? $name] = true;
+                $row = $this->pppSessionRow($router, $session, $secret['comment'] ?? null, $match);
+
+                if ($row !== []) {
+                    $found[] = $row;
+
+                    continue;
+                }
+            }
+
+            $disabled = filter_var($secret['disabled'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $unresolved[] = [
+                'router_name' => $router->name,
+                'municipality' => $router->municipality,
+                'source' => 'Cuenta PPPoE',
+                'account' => $name,
+                'comment' => $secret['comment'] ?? null,
+                'matched_field' => $match[0],
+                'matched_value' => $match[1],
+                'reason' => $disabled ? 'Cuenta PPPoE deshabilitada' : 'Cuenta PPPoE sin sesión activa',
+                'fixed_ip' => filter_var($secret['remote-address'] ?? '', FILTER_VALIDATE_IP) ?: null,
+                'last_mac' => self::normalizeMac((string) ($secret['last-caller-id'] ?? ''))[0] ?: null,
+            ];
+        }
+
+        // 2. Sesiones activas sin secret local (p. ej. autenticadas por RADIUS).
+        foreach ($sources['ppp'] ?? [] as $session) {
+            if (isset($usedSessions[$session['.id'] ?? ($session['name'] ?? '')])) {
+                continue;
+            }
+
+            $match = self::matchFields([
+                'Usuario PPPoE' => $session['name'] ?? null,
+                'Comentario sesión PPPoE' => $session['comment'] ?? null,
+            ], $tokens);
+
+            if ($match !== null) {
+                $row = $this->pppSessionRow($router, $session, $session['comment'] ?? null, $match);
+                if ($row !== []) {
+                    $found[] = $row;
+                }
+            }
+        }
+
+        // 3. Leases DHCP: comentario y host name (muchos no tienen ninguno).
+        foreach ($sources['dhcp'] ?? [] as $lease) {
+            $match = self::matchFields([
+                'Comentario DHCP' => $lease['comment'] ?? null,
+                'Host name DHCP' => $lease['host-name'] ?? null,
+            ], $tokens);
+
+            if ($match === null) {
+                continue;
+            }
+
+            $dynamic = filter_var($lease['dynamic'] ?? true, FILTER_VALIDATE_BOOLEAN);
+            $disabled = filter_var($lease['disabled'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $status = strtolower((string) ($lease['status'] ?? ''));
+
+            $row = $this->row(
+                $router,
+                self::normalizeMac((string) ($lease['mac-address'] ?? ''))[0] ?: null,
+                $lease['address'] ?? null,
+                $dynamic ? 'dhcp_active' : 'dhcp_static',
+                $status ?: ($disabled ? 'disabled' : ($dynamic ? 'bound' : 'static')),
+                [
+                    'hostname' => $lease['host-name'] ?? null,
+                    'server' => $lease['server'] ?? null,
+                    'comment' => $lease['comment'] ?? null,
+                    'raw' => $lease,
+                    'is_active_match' => ! $disabled && $status === 'bound',
+                    'matched_field' => $match[0],
+                    'matched_value' => $match[1],
+                ],
+            );
+
+            if ($row !== []) {
+                $found[] = $row;
+            }
+        }
+
+        return [$this->consolidate($found), $unresolved];
+    }
+
+    /**
+     * @param  array<string,mixed>  $session  fila de /ppp/active
+     * @param  array{0: string, 1: string}  $match
+     * @return array<string,mixed>
+     */
+    private function pppSessionRow(MikrotikRouter $router, array $session, ?string $comment, array $match): array
+    {
+        return $this->row(
+            $router,
+            self::normalizeMac((string) ($session['caller-id'] ?? ''))[0] ?: null,
+            $session['address'] ?? null,
+            'pppoe_active',
+            'active',
+            [
+                'hostname' => $session['name'] ?? null,
+                'comment' => $comment,
+                'raw' => $session,
+                'is_active_match' => true,
+                'matched_field' => $match[0],
+                'matched_value' => $match[1],
+            ],
+        );
     }
 
     /**
@@ -390,7 +669,7 @@ class MacAddressResolverService
     /**
      * @return array<string,mixed>
      */
-    private function row(MikrotikRouter $router, string $mac, ?string $ip, string $mechanism, string $statusLabel, array $extra): array
+    private function row(MikrotikRouter $router, ?string $mac, ?string $ip, string $mechanism, string $statusLabel, array $extra): array
     {
         if ($ip === null || filter_var($ip, FILTER_VALIDATE_IP) === false) {
             return [];
@@ -410,6 +689,8 @@ class MacAddressResolverService
             'interface' => null,
             'comment' => null,
             'is_active_match' => false,
+            'matched_field' => null,
+            'matched_value' => null,
             'raw' => null,
         ], $extra);
     }

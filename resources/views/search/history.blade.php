@@ -11,7 +11,7 @@
         <table class="table table-hover mb-0 align-middle">
             <thead>
                 <tr>
-                    <th>MAC</th>
+                    <th>Búsqueda</th>
                     <th>IP encontrada</th>
                     <th>Routers</th>
                     <th>Resultados</th>
@@ -24,7 +24,7 @@
             <tbody>
                 @foreach ($searches->items() as $s)
                     <tr>
-                        <td class="font-monospace">{{ $s->mac_normalized }}</td>
+                        <td class="{{ $s->mac_normalized ? 'font-monospace' : '' }}">{{ $s->mac_normalized ?? '«'.$s->mac_input.'»' }}</td>
                         <td class="font-monospace">{{ $s->ip_address ?? '—' }}</td>
                         <td>
                             <span class="badge bg-secondary">{{ $s->reachable_routers }}/{{ $s->total_routers }}</span>

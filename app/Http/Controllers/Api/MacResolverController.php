@@ -15,7 +15,7 @@ class MacResolverController extends Controller
     public function search(Request $request)
     {
         $validated = $request->validate([
-            'mac' => ['required', 'string', 'max:32'],
+            'mac' => ['required', 'string', 'max:100'],
         ], [
             'mac.required' => 'MAC requerida.',
         ]);
@@ -34,9 +34,13 @@ class MacResolverController extends Controller
 
         return response()->json([
             'search_id' => $search->id,
+            'search_type' => $result['search_type'],
+            'query' => $result['query'],
             'mac' => $result['mac_normalized'],
             'status' => $result['status'],
             'count' => $result['result_count'],
+            'unresolved' => $result['unresolved'] ?? [],
+            'truncated' => $result['truncated'] ?? false,
             'results' => MacAddressResolverService::forResponse($result['results']),
         ]);
     }
@@ -46,7 +50,7 @@ class MacResolverController extends Controller
         $searches = MacSearch::where('user_id', $request->user()->id)
             ->orderByDesc('created_at')
             ->limit(50)
-            ->get(['id', 'mac_normalized', 'ip_address', 'result_count', 'status', 'duration_ms', 'created_at']);
+            ->get(['id', 'search_type', 'mac_normalized', 'mac_input', 'ip_address', 'result_count', 'status', 'duration_ms', 'created_at']);
 
         return response()->json($searches);
     }
