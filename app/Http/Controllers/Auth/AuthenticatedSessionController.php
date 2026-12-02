@@ -71,7 +71,8 @@ class AuthenticatedSessionController extends Controller
 
         AuditLog::record('login_success', $user, 'Inicio de sesión exitoso', $request->ip());
 
-        return redirect()->intended(route('search.index'));
+        // Modal de novedades: solo tras iniciar sesión (partials/whats-new).
+        return redirect()->intended(route('search.index'))->with('whats_new', true);
     }
 
     public function destroy(Request $request)

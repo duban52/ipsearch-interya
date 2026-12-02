@@ -31,15 +31,16 @@ class MikrotikRestClient
      * Endpoints de la búsqueda por texto (nombre, documento, abonado).
      *
      * No hay filtro por subcadena en la API de RouterOS: se descargan las
-     * tablas, pero solo con los campos necesarios (.proplist). En /ppp/secret
-     * esto además evita que la contraseña PPPoE salga del router.
+     * tablas completas. Sin ".proplist": no todas las versiones de RouterOS
+     * lo aceptan por GET y, si lo rechazaban, las tablas llegaban vacías sin
+     * aviso. La contraseña de /ppp/secret se descarta al recibirla.
      *
      * @var array<string,string>
      */
     public const DIRECTORY_SOURCES = [
-        'ppp_secret' => '/rest/ppp/secret?.proplist=.id,name,comment,remote-address,last-caller-id,disabled,profile',
-        'ppp' => '/rest/ppp/active?.proplist=.id,name,address,caller-id,comment,uptime',
-        'dhcp' => '/rest/ip/dhcp-server/lease?.proplist=.id,address,mac-address,host-name,comment,dynamic,status,disabled,server',
+        'ppp_secret' => '/rest/ppp/secret',
+        'ppp' => '/rest/ppp/active',
+        'dhcp' => '/rest/ip/dhcp-server/lease',
     ];
 
     public function __construct(private readonly \Illuminate\Contracts\Encryption\Encrypter $encrypter) {}
@@ -220,14 +221,29 @@ class MikrotikRestClient
                     continue;
                 }
 
-                // El router respondió. 400/404 = el menú no existe en este equipo
-                // (normal sin PPP/HS): no es fallo de conectividad.
+                // El router respondió: no es fallo de conectividad.
                 $state[$routerId]['answered']++;
 
-                if ($code < 400) {
-                    $decoded = json_decode($body, true);
-                    $state[$routerId]['results'][$key] = is_array($decoded) ? $decoded : [];
+                if ($code >= 400) {
+                    // Un menú inexistente (equipo sin hotspot, p. ej.) es normal. Cualquier
+                    // otro 4xx/5xx es una tabla que NO se leyó: se informa como cobertura
+                    // parcial en lugar de tratarla como "sin coincidencias".
+                    if (! self::isMissingMenu($code, $body)) {
+                        $state[$routerId]['failures'][$key] = 'http';
+                        $state[$routerId]['details'][$key] = "{$endpoint} → HTTP {$code} ".self::errorDetail($body);
+                    }
+
+                    continue;
                 }
+
+                $decoded = json_decode($body, true);
+                $rows = is_array($decoded) ? $decoded : [];
+
+                // La contraseña PPPoE nunca sale de este cliente (ni a logs, ni a BD, ni al navegador).
+                $state[$routerId]['results'][$key] = array_map(
+                    fn ($row) => is_array($row) ? array_diff_key($row, ['password' => true]) : $row,
+                    $rows,
+                );
             }
         } finally {
             foreach ($handles as [$handle]) {
@@ -246,10 +262,28 @@ class MikrotikRestClient
                 $error === null ? null : (reset($s['details']) ?: null),
                 $error === null && $s['failures'] !== [],
                 $s['latency_ms'],
-            );
+            ) + ['partial_detail' => $error === null ? array_values($s['details']) : []];
         }
 
         return $out;
+    }
+
+    /**
+     * RouterOS responde 404, o 400 "no such command or directory", cuando el
+     * menú no existe en el equipo.
+     */
+    private static function isMissingMenu(int $code, string $body): bool
+    {
+        return $code === 404 || ($code === 400 && str_contains(strtolower($body), 'no such command'));
+    }
+
+    /** Mensaje de error de RouterOS ({"error":400,"message":…,"detail":…}), acotado. */
+    private static function errorDetail(string $body): string
+    {
+        $json = json_decode($body, true);
+        $text = is_array($json) ? trim(($json['message'] ?? '').' '.($json['detail'] ?? '')) : trim($body);
+
+        return mb_substr($text, 0, 200);
     }
 
     /**

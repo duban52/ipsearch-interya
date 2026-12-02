@@ -101,6 +101,11 @@ class MacAddressResolverService
 
             if (! empty($sources['partial'])) {
                 $partialRouters[] = $router->name;
+
+                Log::warning('Mikrotik partial coverage', [
+                    'router' => $router->name,
+                    'detail' => $sources['partial_detail'] ?? [],
+                ]);
             }
 
             if ($type === 'mac') {
@@ -400,11 +405,12 @@ class MacAddressResolverService
             }
         }
 
-        // 3. Leases DHCP: comentario y host name (muchos no tienen ninguno).
+        // 3. Leases DHCP: comentario y active host (muchos no tienen ninguno).
+        //    "Active Host Name" de Winbox llega por la API como host-name.
         foreach ($sources['dhcp'] ?? [] as $lease) {
             $match = self::matchFields([
                 'Comentario DHCP' => $lease['comment'] ?? null,
-                'Host name DHCP' => $lease['host-name'] ?? null,
+                'Active host DHCP' => $lease['host-name'] ?? ($lease['active-host-name'] ?? null),
             ], $tokens);
 
             if ($match === null) {
@@ -417,8 +423,8 @@ class MacAddressResolverService
 
             $row = $this->row(
                 $router,
-                self::normalizeMac((string) ($lease['mac-address'] ?? ''))[0] ?: null,
-                $lease['address'] ?? null,
+                self::normalizeMac((string) ($lease['active-mac-address'] ?? $lease['mac-address'] ?? ''))[0] ?: null,
+                $lease['active-address'] ?? $lease['address'] ?? null,
                 $dynamic ? 'dhcp_active' : 'dhcp_static',
                 $status ?: ($disabled ? 'disabled' : ($dynamic ? 'bound' : 'static')),
                 [

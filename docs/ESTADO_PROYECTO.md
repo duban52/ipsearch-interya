@@ -153,7 +153,7 @@ Mecanismos: `pppoe_active`, `dhcp_active`, `dhcp_static`, `arp_complete`, `hotsp
 - Registro libre deshabilitado: las cuentas solo se crean por invitación.
 
 ### Evidencia (ejecutable)
-`php artisan test` → **113 pruebas / 424 aserciones, OK**, incluyendo:
+`php artisan test` → **117 pruebas / 444 aserciones, OK**, incluyendo:
 - invitado no accede a 8 rutas protegidas (redirección a login) y no ejecuta búsquedas;
 - la API interna responde 401 sin sesión;
 - usuario normal recibe 403 en todo el panel y no crea routers ni usuarios;
@@ -444,10 +444,20 @@ búsqueda MAC; todo lo demás es texto (mínimo 3 caracteres).
 |---|---|---|
 | `/ppp/secret` | usuario, comentario | sesión de `/ppp/active` con el mismo usuario |
 | `/ppp/active` | usuario, comentario (sesiones RADIUS sin secret local) | `address` de la sesión |
-| `/ip/dhcp-server/lease` | comentario, host name | `address` del lease |
+| `/ip/dhcp-server/lease` | comentario, active host (`host-name` en la API) | `active-address` o `address` del lease |
 
-- RouterOS no filtra por subcadena: se descargan las tablas, pero con `.proplist` (solo los campos
-  necesarios). Así la **contraseña PPPoE nunca sale del router**.
+- RouterOS no filtra por subcadena: se descargan las tablas completas. **No se usa `.proplist`**:
+  algunas versiones lo rechazan por GET con HTTP 400 y las tablas llegaban vacías sin aviso (caso
+  real: una CC en el comentario de una cuenta PPPoE activa no aparecía). La contraseña de
+  `/ppp/secret` se descarta en `MikrotikRestClient` al recibirla; nunca llega a logs, BD ni navegador.
+- Un HTTP 4xx/5xx en una tabla ya **no se trata como "sin datos"**: salvo 404 o 400 "no such
+  command" (menú inexistente), se informa como cobertura parcial y se registra el detalle
+  (`Mikrotik partial coverage` en el log).
+- Diagnóstico en el servidor: `php artisan routers:find "15326127"` muestra, por router y tabla,
+  cuántas filas llegaron, las tablas no leídas y en qué campo aparece el texto (aunque sea uno que
+  el buscador no consulta).
+- Tras iniciar sesión se muestra el modal de novedades (`partials/whats-new.blade.php`); "No volver
+  a mostrar" se guarda en el navegador. Para anunciar otra novedad, cambiar `WHATS_NEW_KEY`.
 - Comparación sin mayúsculas ni tildes; los números ignoran puntos de miles y deben coincidir
   **completos** (abonado `123` no encuentra `1234`). Todas las palabras deben aparecer.
 - Una cuenta PPPoE que coincide pero no tiene sesión activa se devuelve en `unresolved` (con IP fija
@@ -458,4 +468,5 @@ búsqueda MAC; todo lo demás es texto (mínimo 3 caracteres).
 - Persistencia: `mac_searches.search_type` (`mac`|`text`), `mac_input` guarda el texto (100) y
   `mac_normalized` queda nulo; `mac_search_results.matched_field`/`matched_value` indican dónde
   coincidió. Migración `2026_12_02_000100_add_text_search_to_mac_searches` (aditiva).
-- Cubierto por `tests/Feature/TextSearchTest.php`.
+- Cubierto por `tests/Feature/TextSearchTest.php` y `tests/Feature/RouterClientResponsesTest.php`
+  (cliente real contra un RouterOS simulado con `php -S`, `tests/Fixtures/fake-routeros.php`).

@@ -139,13 +139,45 @@ class TextSearchTest extends TestCase
 
         $this->search('30777')
             ->assertJsonPath('results.0.ip_address', '192.168.10.50')
-            ->assertJsonPath('results.0.matched_field', 'Host name DHCP')
+            ->assertJsonPath('results.0.matched_field', 'Active host DHCP')
             ->assertJsonPath('results.0.mechanism', 'dhcp_active');
 
         $this->search('pedro ramirez')
             ->assertJsonPath('results.0.ip_address', '192.168.10.51')
             ->assertJsonPath('results.0.matched_field', 'Comentario DHCP')
             ->assertJsonPath('results.0.mechanism', 'dhcp_static');
+    }
+
+    public function test_lease_con_dato_solo_en_active_host_usa_la_ip_y_mac_activas(): void
+    {
+        $this->mock(MikrotikRestClient::class)
+            ->shouldReceive('collectDirectory')
+            ->andReturn([$this->router->id => [
+                'ppp_secret' => [], 'ppp' => [],
+                'dhcp' => [[
+                    'address' => '0.0.0.0', 'mac-address' => 'AA:BB:CC:00:00:07',
+                    'active-address' => '192.168.10.77', 'active-mac-address' => 'AA:BB:CC:00:00:77',
+                    'active-host-name' => 'ABN-40111', 'dynamic' => 'false', 'status' => 'bound',
+                ]],
+                'error' => null, 'partial' => false,
+            ]]);
+
+        $this->search('40111')
+            ->assertJsonPath('results.0.ip_address', '192.168.10.77')
+            ->assertJsonPath('results.0.mac_address', 'AA:BB:CC:00:00:77')
+            ->assertJsonPath('results.0.matched_field', 'Active host DHCP');
+    }
+
+    public function test_el_modal_de_novedades_aparece_solo_al_iniciar_sesion(): void
+    {
+        $user = User::factory()->create(['email' => 'op@interya.com', 'password' => bcrypt('Password#2026')]);
+
+        $this->post('/login', ['email' => 'op@interya.com', 'password' => 'Password#2026'])
+            ->assertSessionHas('whats_new');
+        $this->get('/')->assertOk()->assertSee('whatsNewModal', false);
+
+        // Siguiente navegación: ya no.
+        $this->actingAs($user)->get('/')->assertOk()->assertDontSee('whatsNewModal', false);
     }
 
     public function test_un_texto_demasiado_corto_se_rechaza_sin_consultar_routers(): void
@@ -192,14 +224,5 @@ class TextSearchTest extends TestCase
         // Tiene 12 caracteres hexadecimales, pero es un nombre con documento.
         $this->assertFalse(MacAddressResolverService::looksLikeMac('Abad 1020304050'));
         $this->assertFalse(MacAddressResolverService::looksLikeMac('juan perez'));
-    }
-
-    public function test_la_contrasena_pppoe_nunca_se_pide_al_router(): void
-    {
-        $secret = MikrotikRestClient::DIRECTORY_SOURCES['ppp_secret'];
-
-        $this->assertStringContainsString('.proplist=', $secret);
-        $this->assertStringNotContainsString('password', $secret);
-        $this->assertSame(0, MacSearchResult::count());
     }
 }

@@ -332,6 +332,9 @@
     </main>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    @if (session('whats_new'))
+        @include('partials.whats-new')
+    @endif
     <script>
         const sidebar = document.getElementById('sidebar');
         const overlay = document.getElementById('mobileOverlay');

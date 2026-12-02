@@ -33,7 +33,7 @@
                         <i class="bi bi-info-circle-fill mt-1"></i>
                         <div>
                             <strong>Nombre, documento o abonado</strong> se buscan solo en lo que está escrito en el router:
-                            usuario y comentario de las cuentas PPPoE, y comentario y host name de los leases DHCP.
+                            usuario y comentario de las cuentas PPPoE, y comentario y active host de los leases DHCP.
                             <strong>Muchos leases solo tienen IP y MAC</strong>: esos clientes no aparecen por nombre ni por documento;
                             para ellos usa la MAC. Los números deben ir completos (el abonado 123 no encuentra el 1234).
                         </div>
@@ -219,7 +219,7 @@ function renderResults(data) {
         } else if (isText) {
             msg = `No encontramos ningún dispositivo conectado para ${subject}.
                 <div class="mt-2 small">La búsqueda por texto solo revisa el usuario y el comentario de las cuentas PPPoE y el
-                comentario y host name de los leases DHCP. Si el cliente tiene un lease sin comentario (solo IP y MAC),
+                comentario y active host de los leases DHCP. Si el cliente tiene un lease sin comentario (solo IP y MAC),
                 <strong>no se puede encontrar por nombre ni por documento: búscalo por MAC</strong>.</div>`;
         } else {
             msg = `No encontramos una dirección IP asociada a ${subject} en los routers disponibles.`;
